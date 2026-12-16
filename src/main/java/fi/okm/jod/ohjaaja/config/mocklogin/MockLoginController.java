@@ -12,6 +12,7 @@ package fi.okm.jod.ohjaaja.config.mocklogin;
 import static fi.okm.jod.ohjaaja.config.SessionLoginAttribute.CALLBACK;
 import static fi.okm.jod.ohjaaja.config.SessionLoginAttribute.LANG;
 
+import fi.okm.jod.ohjaaja.config.CallbackPath;
 import fi.okm.jod.ohjaaja.domain.Kieli;
 import io.swagger.v3.oas.annotations.Hidden;
 import jakarta.servlet.http.HttpServletRequest;
@@ -40,8 +41,9 @@ class MockLoginController {
       HttpServletResponse response)
       throws IOException {
 
-    if (callback != null && callback.getPath() != null) {
-      request.getSession().setAttribute(CALLBACK.getKey(), callback.getPath());
+    if (callback != null) {
+      // Relative to the context path, which the redirect strategy adds
+      request.getSession().setAttribute(CALLBACK.getKey(), CallbackPath.of(callback, ""));
     }
     if (lang != null) {
       request.getSession().setAttribute(LANG.getKey(), lang.toString());
