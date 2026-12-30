@@ -1,3 +1,5 @@
+import java.util.concurrent.TimeUnit
+
 buildscript {
   dependencies {
     classpath("org.flywaydb:flyway-database-postgresql:${flywayVersion}")
@@ -198,10 +200,6 @@ jacocoTestReport {
 spotbugs {
   toolVersion = spotbugsVersion
   excludeFilter = file('gradle/config/spotbugs/exclusions.xml')
-  jvmArgs = [
-      '--sun-misc-unsafe-memory-access=allow',
-      '--enable-native-access=ALL-UNNAMED',
-  ]
 }
 
 spotbugsMain {
@@ -265,11 +263,6 @@ openApi {
   apiDocsUrl = "http://localhost:${port}/ohjaaja/openapi/openapi.json"
   waitTimeInSeconds = 30
   customBootRun {
-    // for netty, see https://github.com/netty/netty/wiki/Java-24-and-sun.misc.Unsafe
-    jvmArgs = [
-        '--sun-misc-unsafe-memory-access=allow',
-        '--enable-native-access=ALL-UNNAMED',
-    ]
     environment = [COMPOSE_PROJECT_NAME: "jod-ohjaaja-openapi"]
     args = ["--spring.main.lazy-initialization=true",
             "--server.port=${port}",
@@ -278,7 +271,7 @@ openApi {
             "--logging.level.fi.okm.jod=ERROR",
             "--spring.config.additional-location=${projectDir}/src/test/resources/application-default.yml",
             "--spring.docker.compose.file=${projectDir}/compose-test.yml",
-            "--spring.docker.compose.stop.command=stop",]
+            "--spring.docker.compose.stop.command=down",]
   }
 }
 
@@ -328,8 +321,7 @@ tasks.register("generateSchemaDocs", JavaExec) {
   mainClass = 'org.schemaspy.Main'
   outputs.dir("build/schemaspy")
   args = ['-t', 'pgsql11',
-          '-host', 'localhost',
-          '-port', '45432',
+          '-host', '127.0.0.1',
           '-db', 'ohjaaja',
           '-u', 'postgres',
           '-p', 'postgres',
@@ -342,6 +334,7 @@ tasks.register("generateSchemaDocs", JavaExec) {
   doFirst {
     def port = new ServerSocket(0).withCloseable { socket -> socket.getLocalPort() }
     def builder = new ProcessBuilder(javaLauncher.get().executablePath.toString(),
+        "--enable-native-access=ALL-UNNAMED",
         "-cp",
         bootRun.classpath.asPath,
         bootRun.mainClass.get(),
@@ -353,11 +346,45 @@ tasks.register("generateSchemaDocs", JavaExec) {
         .redirectOutput(file("build/tmp/application-output.log"))
     builder.environment().put("COMPOSE_PROJECT_NAME", "jod-ohjaaja-schema")
     ext.process = builder.start()
-    sleep(20000)
+
+    // The application is ready only after the database migrations have completed
+    def readiness = new URI("http://localhost:${port}/ohjaaja/actuator/health/readiness").toURL()
+    def isReady = {
+      try {
+        def connection = readiness.openConnection()
+        connection.connectTimeout = 1000
+        connection.readTimeout = 5000
+        connection.responseCode == 200
+      } catch (IOException ignored) {
+        false
+      }
+    }
+    def deadline = System.currentTimeMillis() + 60_000
+    while (!isReady()) {
+      if (!ext.process.alive || System.currentTimeMillis() > deadline) {
+        throw new GradleException("Application failed to start, see build/tmp/application-*.log")
+      }
+      sleep(500)
+    }
+
+    def database = ["docker", "compose", "-p", "jod-ohjaaja-schema", "-f", "${projectDir}/compose-test.yml",
+                    "port", "postgres", "5432"]*.toString().execute().text.trim()
+    args '-port', database.split(':').last()
   }
   dependsOn tasks.resolveMainClassName, tasks.compileJava
+  finalizedBy 'stopSchemaDocsApplication'
+}
+
+// A finalizer runs even if generating the docs fails
+tasks.register('stopSchemaDocsApplication') {
   doLast {
-    ext.process.destroy()
+    def docsTask = tasks.generateSchemaDocs
+    if (docsTask.ext.has('process')) {
+      docsTask.ext.process.destroy()
+      if (!docsTask.ext.process.waitFor(30, TimeUnit.SECONDS)) {
+        docsTask.ext.process.destroyForcibly()
+      }
+    }
   }
 }
 
@@ -388,21 +415,15 @@ tasks.register('validateFlywayMigrationNames') {
   }
 }
 
-// suppress warnings due to Netty
-// see https://github.com/netty/netty/wiki/Java-24-and-sun.misc.Unsafe
+// Netty needs native access
+// see https://github.com/netty/netty/wiki/Java-24-and-sun.misc.Unsafe#netty-42-and-unsafe
 
 tasks.withType(Test).configureEach {
-  jvmArgs = [
-      '--sun-misc-unsafe-memory-access=allow',
-      '--enable-native-access=ALL-UNNAMED',
-  ]
+  jvmArgs += ['--enable-native-access=ALL-UNNAMED']
 }
 
 tasks.withType(JavaExec).configureEach {
-  jvmArgs = [
-      '--sun-misc-unsafe-memory-access=allow',
-      '--enable-native-access=ALL-UNNAMED',
-  ]
+  jvmArgs += ['--enable-native-access=ALL-UNNAMED']
 }
 
 check.dependsOn validateFlywayMigrationNames
