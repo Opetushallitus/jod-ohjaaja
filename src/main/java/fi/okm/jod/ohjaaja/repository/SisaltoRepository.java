@@ -29,4 +29,18 @@ public interface SisaltoRepository extends JpaRepository<Sisalto, String> {
           """,
       nativeQuery = true)
   void insertIfAbsent(String erc, String sisaltotyyppi);
+
+  /** Inserts the content type or replaces the one stored earlier for the ERC. */
+  @Modifying
+  @Transactional
+  @Query(
+      value =
+          """
+          INSERT INTO sisalto (erc, sisaltotyyppi, paivitetty)
+          VALUES (:erc, :sisaltotyyppi, now())
+          ON CONFLICT (erc) DO UPDATE
+          SET sisaltotyyppi = EXCLUDED.sisaltotyyppi, paivitetty = EXCLUDED.paivitetty
+          """,
+      nativeQuery = true)
+  void upsert(String erc, String sisaltotyyppi);
 }
