@@ -35,7 +35,10 @@ spring:
       include-exception: false
 
 server:
-  forward-headers-strategy: none
+  request:
+    header:
+      forwarded:
+        strategy: none
   shutdown: graceful
   tomcat:
     custom:
